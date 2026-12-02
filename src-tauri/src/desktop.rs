@@ -157,20 +157,77 @@ const SHELL: &[&str] = &[
     "NotifyIconOverflowWindow", "ForegroundStaging", "MultitaskingViewFrame",
 ];
 
-/// True se una finestra massimizzata/a schermo intero copre il monitor (lo sfondo si mette in pausa).
-pub fn covered(mon: &Monitor) -> bool {
-    unsafe {
-        let fg = GetForegroundWindow();
-        if fg.0.is_null() || IsIconic(fg).as_bool() || !IsWindowVisible(fg).as_bool() {
-            return false;
-        }
-        if SHELL.contains(&class_of(fg).as_str()) {
-            return false;
-        }
-        let (l, t, r, b) = rect(fg);
-        let (wl, wt, wr, wb) = mon.work;
-        let ow = r.min(mon.x + mon.w) - l.max(mon.x);
-        let oh = b.min(mon.y + mon.h) - t.max(mon.y);
-        ow > 0 && oh > 0 && ow >= (wr - wl) - 24 && oh >= (wb - wt) - 24
+/// Rettangolo visibile della finestra, senza i bordi invisibili per il ridimensionamento di Windows 10/11
+/// (così due finestre affiancate combaciano esattamente).
+fn frame(h: HWND) -> (i32, i32, i32, i32) {
+    use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_EXTENDED_FRAME_BOUNDS};
+    let mut r = RECT::default();
+    let ok = unsafe {
+        DwmGetWindowAttribute(h, DWMWA_EXTENDED_FRAME_BOUNDS, &mut r as *mut _ as *mut _, std::mem::size_of::<RECT>() as u32).is_ok()
+    };
+    if ok && r.right > r.left && r.bottom > r.top {
+        (r.left, r.top, r.right, r.bottom)
+    } else {
+        rect(h)
     }
+}
+
+/// Finestre «vere» che possono coprire il desktop: le stesse che compaiono in Alt+Tab.
+/// Escluse quelle ridotte a icona, nascoste, su un altro desktop virtuale, le barre e i pannelli di Windows,
+/// le finestre strumento e le sovrimpressioni trasparenti (contatori FPS, overlay dei giochi e delle chat).
+fn app_windows() -> Vec<(i32, i32, i32, i32)> {
+    unsafe extern "system" fn cb(h: HWND, lp: LPARAM) -> BOOL {
+        use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
+        let out = &mut *(lp.0 as *mut Vec<(i32, i32, i32, i32)>);
+        if !IsWindowVisible(h).as_bool() || IsIconic(h).as_bool() {
+            return BOOL(1);
+        }
+        let ex = GetWindowLongPtrW(h, GWL_EXSTYLE) as u32;
+        if ex & (WS_EX_TOOLWINDOW.0 | WS_EX_TRANSPARENT.0 | WS_EX_NOACTIVATE.0) != 0 {
+            return BOOL(1);
+        }
+        let mut cloaked = 0u32;
+        let _ = DwmGetWindowAttribute(h, DWMWA_CLOAKED, &mut cloaked as *mut _ as *mut _, 4);
+        if cloaked != 0 || SHELL.contains(&class_of(h).as_str()) {
+            return BOOL(1);
+        }
+        out.push(frame(h));
+        BOOL(1)
+    }
+    let mut out = Vec::new();
+    unsafe {
+        let _ = EnumWindows(Some(cb), LPARAM(&mut out as *mut _ as isize));
+    }
+    out
+}
+
+/// True se le finestre aperte, da sole o insieme (una massimizzata, due affiancate, quattro negli angoli…),
+/// non lasciano vedere il desktop del monitor: lo sfondo si mette in pausa.
+/// Controlla una griglia di punti dell'area di lavoro (senza la barra delle applicazioni): se ogni punto
+/// sta sotto almeno una finestra, il desktop non si vede. Spazi più stretti di ~2 % dello schermo non contano.
+pub fn covered(mon: &Monitor) -> bool {
+    let (wl, wt, wr, wb) = mon.work;
+    if wr <= wl || wb <= wt {
+        return false;
+    }
+    // finestre che toccano questo monitor
+    let wins: Vec<_> = app_windows()
+        .into_iter()
+        .filter(|&(l, t, r, b)| r > wl && l < wr && b > wt && t < wb)
+        .collect();
+    if wins.is_empty() {
+        return false;
+    }
+    const N: i32 = 48;
+    let inset = 12;
+    for gy in 0..N {
+        let y = wt + inset + (wb - wt - 2 * inset) * gy / (N - 1);
+        for gx in 0..N {
+            let x = wl + inset + (wr - wl - 2 * inset) * gx / (N - 1);
+            if !wins.iter().any(|&(l, t, r, b)| x >= l && x < r && y >= t && y < b) {
+                return false;
+            }
+        }
+    }
+    true
 }
