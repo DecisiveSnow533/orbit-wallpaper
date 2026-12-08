@@ -17,13 +17,22 @@ pub struct Monitor {
     pub work: (i32, i32, i32, i32),
 }
 
-/// C'è un gioco, un film o una presentazione a schermo intero? (è lo stesso segnale che Windows usa per
-/// non mostrare le notifiche: giochi DirectX esclusivi, app a schermo intero anche senza bordi, presentazioni)
+/// C'è un gioco, un film o una presentazione a schermo intero in primo piano?
+/// Non basta il segnale di Windows «occupato»: resta acceso anche con un gioco ancora aperto in background.
+/// Conta solo la finestra in primo piano, se copre tutto lo schermo (senza barra delle applicazioni e senza bordi).
 pub fn fullscreen_app() -> bool {
-    use windows::Win32::UI::Shell::{SHQueryUserNotificationState, QUNS_BUSY, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN};
-    match unsafe { SHQueryUserNotificationState() } {
-        Ok(s) => s == QUNS_BUSY || s == QUNS_RUNNING_D3D_FULL_SCREEN || s == QUNS_PRESENTATION_MODE,
-        Err(_) => false,
+    unsafe {
+        let fg = GetForegroundWindow();
+        if fg.0.is_null() || IsIconic(fg).as_bool() || !IsWindowVisible(fg).as_bool() {
+            return false;
+        }
+        if SHELL.contains(&class_of(fg).as_str()) {
+            return false;
+        }
+        let (l, t, r, b) = frame(fg);
+        monitors().iter().any(|m| {
+            (l - m.x).abs() <= 2 && (t - m.y).abs() <= 2 && (r - (m.x + m.w)).abs() <= 2 && (b - (m.y + m.h)).abs() <= 2
+        })
     }
 }
 
