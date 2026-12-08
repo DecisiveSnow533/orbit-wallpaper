@@ -91,6 +91,7 @@ pub fn thread(app: AppHandle) {
     let mut drawing: HashMap<i32, bool> = HashMap::new(); // stato del disegno per ogni monitor
     let mut last_fs: Option<std::time::Instant> = None; // ultimo momento con un gioco o un film a schermo intero
     let mut last_low: Option<bool> = None; // priorità impostata
+    let mut last_raise_log: HashMap<i32, Instant> = HashMap::new(); // registro al massimo una volta al minuto
     loop {
         // prima di creare le finestre: così anche i processi di WebView2 nascono con la priorità giusta
         let low = cfg_str("perfMode") != "quality";
@@ -193,6 +194,13 @@ pub fn thread(app: AppHandle) {
                                 log(format!("riaggancio {}: {e}", m.i));
                                 ok = false;
                             }
+                        }
+                    } else if desktop::buried(h) {
+                        // Explorer ha rimesso il suo sfondo sopra Orbit: si torna sopra senza riagganciare
+                        let raised = walls.get(&m.i).is_some_and(|x| desktop::raise(h, x.parent));
+                        if last_raise_log.get(&m.i).is_none_or(|t| t.elapsed() > Duration::from_secs(60)) {
+                            log(format!("sfondo di Windows sopra Orbit {}: {}", m.i, if raised { "rimesso sopra" } else { "non riuscito" }));
+                            last_raise_log.insert(m.i, Instant::now());
                         }
                     }
                 }

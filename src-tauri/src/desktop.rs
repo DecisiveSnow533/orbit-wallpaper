@@ -160,6 +160,31 @@ pub fn looks_embedded(hwnd: HWND) -> bool {
     }
 }
 
+/// Lo sfondo fisso di Windows (il «WorkerW» dentro Progman, Windows 11 24H2 e successivi) è finito sopra la finestra?
+/// Explorer ogni tanto lo ricrea e lo rimette in cima: Orbit resta agganciato e acceso, ma non si vede più.
+pub fn buried(hwnd: HWND) -> bool {
+    unsafe {
+        let mut h = GetWindow(hwnd, GW_HWNDPREV);
+        while let Ok(p) = h {
+            if class_of(p) == "WorkerW" && IsWindowVisible(p).as_bool() {
+                return true;
+            }
+            h = GetWindow(p, GW_HWNDPREV);
+        }
+        false
+    }
+}
+
+/// Rimette la finestra subito sotto le icone, sopra lo sfondo di Windows, senza spostarla né ridimensionarla.
+pub fn raise(hwnd: HWND, parent: HWND) -> bool {
+    unsafe {
+        let Ok(dv) = FindWindowExW(Some(parent), None, PCWSTR(wide("SHELLDLL_DefView").as_ptr()), PCWSTR::null()) else {
+            return false;
+        };
+        SetWindowPos(hwnd, Some(dv), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE).is_ok()
+    }
+}
+
 const SHELL: &[&str] = &[
     "Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd", "SHELLDLL_DefView", "SysListView32",
     "XamlExplorerHostIslandWindow", "TopLevelWindowForOverflowXamlIsland", "Windows.UI.Core.CoreWindow",
